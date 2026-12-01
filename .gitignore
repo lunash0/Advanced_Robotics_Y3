@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# 가상 데이터·결과 (tools/make_synth.py로 언제든 재생성)
+data_synth/
+results_synth/
