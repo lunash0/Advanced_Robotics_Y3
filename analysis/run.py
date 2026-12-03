@@ -24,9 +24,11 @@ import os
 
 import numpy as np
 
-from .common import CLASSES, FS, SAT_G, load_trial, read_meta, shape_features
-from .ae import AEDetector, threshold_onset
+from .common import CLASSES, SAT_G, load_trial, read_meta, shape_features
+from .ae import AEDetector, device_info, threshold_onset
 from .gpr import TYPES, GPRTemplates, to_shape
+from . import figures as F
+from .replot import make_figures
 
 THR_LOW, THR_HIGH = 3.0, 10.0   # 비교용 단순 기준 [g]
 
@@ -103,128 +105,22 @@ def fit_peak_threshold(peaks, types):
     return best[1]
 
 
-# ---------------------------------------------------------------- 그림
-def _plt():
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    for f in ["Malgun Gothic", "AppleGothic", "NanumGothic"]:
-        try:
-            from matplotlib import font_manager
-            font_manager.findfont(f, fallback_to_default=False)
-            plt.rcParams["font.family"] = f
-            break
-        except Exception:
-            continue
-    plt.rcParams["axes.unicode_minus"] = False
-    return plt
+def save_training(out, ae):
+    """학습 기록 저장: training/history.csv, step_loss.csv, loss 그래프(대시보드 스타일)."""
+    d = os.path.join(out, "training")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "history.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["epoch", "train_loss", "val_loss", "test_loss", "lr", "elapsed_s"])
+        for r in ae.history:
+            w.writerow([r["epoch"]] + [f"{r[k]:.6e}" if r[k] is not None else "" for k in
+                                       ("train_loss", "val_loss", "test_loss")] + [r["lr"], f"{r['elapsed_s']:.2f}"])
+    with open(os.path.join(d, "step_loss.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["step", "train_loss"])
+        w.writerows([[i + 1, f"{v:.6e}"] for i, v in enumerate(ae.step_history)])
 
-
-COL = {"normal": "#2E7D4F", "scrape": "#C77C0E", "press": "#B0322A", "ae": "#1F3A68", "thr": "#8A8F98"}
-
-
-def fig_roc(out, rocs, aucs):
-    plt = _plt()
-    fig, ax = plt.subplots(figsize=(5, 4.5), dpi=150)
-    for name, (fpr, tpr), col in zip(rocs, rocs.values(), [COL["ae"], COL["thr"]]):
-        ax.plot(fpr, tpr, color=col, lw=2, label=f"{name}  AUROC {aucs[name]:.3f}")
-    ax.plot([0, 1], [0, 1], ls=":", color="#bbb")
-    ax.set(xlabel="오탐률 (정상을 이상으로)", ylabel="검출률 (이상을 이상으로)", title="이상 검출 ROC")
-    ax.legend(loc="lower right", frameon=False)
-    fig.tight_layout()
-    fig.savefig(os.path.join(out, "fig1_detect_roc.png"))
-    plt.close(fig)
-
-
-def fig_onset(out, errs):
-    plt = _plt()
-    fig, ax = plt.subplots(figsize=(5.5, 4.2), dpi=150)
-    names = list(errs)
-    data = [np.asarray(errs[n]) * 1000 for n in names]
-    labels = [f"{n}\n평균 오차 {np.mean(np.abs(d)):.0f} ms" if len(d) else n for n, d in zip(names, data)]
-    bp = ax.boxplot([d if len(d) else [np.nan] for d in data], tick_labels=labels, showfliers=True,
-                    patch_artist=True, widths=0.5, medianprops=dict(color="#E8A33D", lw=2))
-    for patch, n in zip(bp["boxes"], names):
-        patch.set_facecolor(COL["ae"] if n.startswith("AE") else "#D7DAE0")
-    ax.axhline(0, color="#999", lw=0.8)
-    ax.set(ylabel="검출 시점 - 실제 시작 시점 [ms]", title="이상 시작 시점 오차 (0에 가까울수록 좋음)")
-    fig.tight_layout()
-    fig.savefig(os.path.join(out, "fig2_onset_error.png"))
-    plt.close(fig)
-
-
-def fig_confusion(out, mats, accs):
-    plt = _plt()
-    fig, axes = plt.subplots(1, len(mats), figsize=(5 * len(mats), 4.3), dpi=150)
-    names_kr = ["정상", "쓸림", "눌림"]
-    for ax, (name, m) in zip(np.atleast_1d(axes), mats.items()):
-        ax.imshow(m, cmap="Blues")
-        for i in range(3):
-            for j in range(3):
-                ax.text(j, i, m[i, j], ha="center", va="center",
-                        color="white" if m[i, j] > m.max() * 0.6 else "black", fontsize=13)
-        ax.set_xticks(range(3), names_kr)
-        ax.set_yticks(range(3), names_kr)
-        ax.set(xlabel="예측", ylabel="실제(정답)", title=f"{name}\n정확도 {accs[name]:.1%}")
-    fig.tight_layout()
-    fig.savefig(os.path.join(out, "fig3_confusion.png"))
-    plt.close(fig)
-
-
-def fig_templates(out, tpl, shapes_by_type):
-    plt = _plt()
-    fig, ax = plt.subplots(figsize=(6.5, 4), dpi=150)
-    for c in TYPES:
-        for s in shapes_by_type[c][:15]:
-            ax.plot(tpl.rel, s, color=COL[c], alpha=0.15, lw=0.8)
-        ax.fill_between(tpl.rel, tpl.mu[c] - 2 * tpl.sd[c], tpl.mu[c] + 2 * tpl.sd[c], color=COL[c], alpha=0.2)
-        ax.plot(tpl.rel, tpl.mu[c], color=COL[c], lw=2.5, label={"scrape": "쓸림 템플릿", "press": "눌림 템플릿"}[c])
-    ax.axvline(0, color="#666", ls="--", lw=0.8)
-    ax.set(xlabel="이상 시작 시점 기준 시간 [s]", ylabel="모양 (피크 = 1)", title="GPR 클래스 템플릿: 평균 ± 2σ")
-    ax.legend(frameon=False)
-    fig.tight_layout()
-    fig.savefig(os.path.join(out, "fig4_gpr_templates.png"))
-    plt.close(fig)
-
-
-def fig_explain(out, tid, tr, row, tpl, shape, res):
-    plt = _plt()
-    fig, (a1, a2) = plt.subplots(2, 1, figsize=(7, 6), dpi=150, gridspec_kw={"height_ratios": [1, 1]})
-    t, y = tr["t"], tr["y"]
-    a1.plot(t, y, color="#333", lw=1.4)
-    if row["onset_ae_s"] != "":
-        a1.axvline(float(row["onset_ae_s"]), color=COL["ae"], lw=2, label="AE 시작 시점")
-    for key, ls, lab in [("onset_thr3_s", ":", "기준 3 g"), ("onset_thr10_s", "--", "기준 10 g")]:
-        if row[key] != "":
-            a1.axvline(float(row[key]), color=COL["thr"], ls=ls, lw=1.2, label=lab)
-    if row["onset_ref_s"] != "":
-        a1.axvline(float(row["onset_ref_s"]), color="#2E7D4F", lw=1, alpha=0.7, label="실제 시작")
-    if res is not None:
-        on = float(row["onset_ae_s"])
-        a1.axvspan(on + res["evidence_from_s"], on + res["evidence_to_s"], color=COL[res["type"]], alpha=0.12,
-                   label="판정 근거 구간")
-    a1.set(xlabel="기록 시간 [s]", ylabel="무게 [g] (영점 보정)",
-           title=f"trial {tid}  정답 {row['gt']}  →  예측 {row['pred']}"
-                 + (f" (확신도 {float(row['type_conf']):.0%})" if row["type_conf"] != "" else ""))
-    a1.legend(fontsize=8, frameon=True, framealpha=0.9, ncol=2, loc="upper left")
-    if res is not None:
-        for c in TYPES:
-            a2.fill_between(tpl.rel, tpl.mu[c] - 2 * tpl.sd[c], tpl.mu[c] + 2 * tpl.sd[c], color=COL[c], alpha=0.18,
-                            label={"scrape": "쓸림 템플릿 ±2σ", "press": "눌림 템플릿 ±2σ"}[c])
-            a2.plot(tpl.rel, tpl.mu[c], color=COL[c], lw=1.2)
-        a2.plot(tpl.rel, shape, color="#111", lw=2, label="이 시행의 모양")
-        a2.axvspan(res["evidence_from_s"], res["evidence_to_s"], color=COL[res["type"]], alpha=0.12)
-        a2.set(xlabel="AE 시작 시점 기준 [s]", ylabel="모양 (피크 = 1)")
-        a2.text(0.99, 0.97, f"정도: 피크 {float(row['peak_g']):.0f} g\n유지 {float(row['hold_s']):.1f} s\n"
-                            f"끝 잔류 {float(row['residual_g']):.1f} g",
-                transform=a2.transAxes, ha="right", va="top", fontsize=9,
-                bbox=dict(boxstyle="round", fc="white", ec="#ccc"))
-        a2.legend(fontsize=8, frameon=False, loc="center right")
-    else:
-        a2.axis("off")
-    fig.tight_layout()
-    fig.savefig(os.path.join(out, f"fig5_explain_{tid}.png"))
-    plt.close(fig)
+    F.fig_loss(d, ae.history, ae.step_history)
 
 
 # ---------------------------------------------------------------- 메인
@@ -235,6 +131,9 @@ def main():
     ap.add_argument("--onset-ref", default=None, help="기본: <data>/onset_ref.csv")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--epochs", type=int, default=40)
+    ap.add_argument("--device", default="auto", help="auto(GPU 있으면 GPU, 없으면 CPU) / cuda / cpu")
+    ap.add_argument("--batch", type=int, default=256)
+    ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--n-explain", type=int, default=4)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -256,7 +155,11 @@ def main():
 
     # ---- 1단계 AE
     print("[1단계] AE 학습 (정상 학습 시행만)")
-    ae = AEDetector(seed=a.seed, epochs=a.epochs).fit([trials[i]["y"] for i in ids_of("train", "normal")])
+    ae = AEDetector(seed=a.seed, epochs=a.epochs, device=a.device, batch=a.batch, lr=a.lr).fit(
+        [trials[i]["y"] for i in ids_of("train", "normal")],
+        val_curves=[trials[i]["y"] for i in ids_of("val", "normal")],
+        test_curves=[trials[i]["y"] for i in ids_of("test", "normal")])
+    save_training(a.out, ae)
     ae.calibrate([trials[i]["y"] for i in ids_of("val", "normal")])
     print(f"  기준값 tau_hi={ae.tau_hi:.4f}, tau_lo={ae.tau_lo:.4f}")
 
@@ -308,6 +211,7 @@ def main():
     test = ids_of("test")
     y_anom = [gt[i] != "normal" for i in test]
     m = {"n_test": len(test), "theta_peak_g": theta}
+    m["train"] = {"device": device_info(ae.device), "epochs": a.epochs, "batch": a.batch, "lr": a.lr, "seed": a.seed}
     aucs = {"AE (복원오차)": auroc([rows[i]["ae_score"] for i in test], y_anom),
             "피크값 기준": auroc([rows[i]["peak_g"] for i in test], y_anom)}
     m["detect_auroc"] = aucs
@@ -359,19 +263,7 @@ def main():
     with open(os.path.join(a.out, "metrics.json"), "w", encoding="utf-8") as f:
         json.dump(m, f, ensure_ascii=False, indent=2)
 
-    fig_roc(a.out, {k: roc_curve([rows[i]["ae_score" if k.startswith("AE") else "peak_g"] for i in test], y_anom)
-                    for k in aucs}, aucs)
-    if any(errs.values()):
-        fig_onset(a.out, errs)
-    fig_confusion(a.out, mats, accs)
-    fig_templates(a.out, tpl, shapes)
-    # 설명 그림: 클래스별 몇 개 + 틀린 시행 전부(오판 원인 확인용)
-    pick = [i for c in TYPES for i in [i for i in anom_test if gt[i] == c][: (a.n_explain + 1) // 2]]
-    pick += [i for i in anom_test if results[i]["type"] != gt[i] and i not in pick]
-    for i in pick:
-        fr = {k: fmt(v) for k, v in rows[i].items()}
-        fig_explain(a.out, i, trials[i], fr, tpl, to_shape(trials[i]["t"], trials[i]["y"], align(i))[1],
-                    results[i])
+    make_figures(a.data, a.out, tpl=tpl, shapes=shapes, n_explain=a.n_explain)
 
     print("\n[결과 요약: 테스트 시행]")
     print(f"  이상 검출 AUROC: " + ", ".join(f"{k} {v:.3f}" for k, v in aucs.items()))

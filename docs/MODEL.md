@@ -45,7 +45,7 @@ trial_XXXX.csv ─ 영점 보정(처음 1.5 s 중앙값) ─ 20 Hz 등간격
 
 ```
 pip install -r requirements.txt
-python -m analysis.run --data data --out results
+python -m analysis.run --data data --out results          # --device auto(기본: GPU 있으면 GPU) / cuda / cpu, --epochs 40, --batch 256, --lr 1e-3
 
 # 실데이터 전 점검(가상 데이터 — 결과는 형식 예시일 뿐 실제 성능 아님)
 python tools/make_synth.py --out data_synth

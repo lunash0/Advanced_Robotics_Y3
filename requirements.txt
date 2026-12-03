@@ -6,3 +6,7 @@ numpy>=1.24
 scikit-learn>=1.3
 matplotlib>=3.8
 torch>=2.1
+tqdm>=4.66
+# GPU 학습: 위 torch 대신 CUDA용을 설치 (RTX 50 시리즈는 CUDA 12.8 이상 필요)
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+# 학습 장치는 python -m analysis.run --device auto(기본: GPU 있으면 GPU) / cuda / cpu
